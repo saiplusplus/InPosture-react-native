@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "InPosture",
+    "slug": "inposture",
+    "version": "1.0.0",
+    "sdkVersion": "54.0.0",
+    "orientation": "portrait",
+    "scheme": "inposture",
+    "platforms": ["ios", "android"],
+    "ios": {
+      "bundleIdentifier": "com.inposture.app",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Camera is used for real-time posture analysis."
+      }
+    },
+    "android": {
+      "package": "com.inposture.app",
+      "permissions": ["android.permission.CAMERA"]
+    },
+    "plugins": [
+      "expo-dev-client",
+      [
+        "react-native-vision-camera",
+        {
+          "cameraPermissionText": "InPosture needs camera access for posture tracking."
+        }
+      ]
+    ]
+  }
+}
