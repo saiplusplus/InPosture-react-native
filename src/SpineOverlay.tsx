@@ -52,13 +52,20 @@ function Bone({ x1, y1, x2, y2, color, w }: {
   const dx = x2 - x1, dy = y2 - y1;
   const len = Math.sqrt(dx * dx + dy * dy);
   const angle = Math.atan2(dy, dx) * (180 / Math.PI);
+  // RN doesn't support transformOrigin — rotate around center, then translate
+  // We position the view at the midpoint and rotate around its center
+  const cx = (x1 + x2) / 2;
+  const cy = (y1 + y2) / 2;
   return (
     <View style={{
-      position: 'absolute', left: x1, top: y1,
-      width: len, height: w,
-      backgroundColor: color, borderRadius: w / 2,
+      position: 'absolute',
+      left: cx - len / 2,
+      top: cy - w / 2,
+      width: len,
+      height: w,
+      backgroundColor: color,
+      borderRadius: w / 2,
       transform: [{ rotate: `${angle}deg` }],
-      transformOrigin: 'left center',
     }} />
   );
 }

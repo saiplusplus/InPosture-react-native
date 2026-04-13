@@ -25,6 +25,7 @@
           "cameraPermissionText": "InPosture needs camera access for posture tracking."
         }
       ]
-    ]
+    ],
+    "assetBundlePatterns": ["assets/*"]
   }
 }

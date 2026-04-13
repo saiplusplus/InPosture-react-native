@@ -1,14 +1,16 @@
-# Dependencies
+# Dependencies — never commit
 node_modules/
 
-# Expo
+# Expo cache
 .expo/
 dist/
 web-build/
 
-# Native — android is committed, ios is generated on Mac
-# ios/ is NOT committed — run `npx expo prebuild` on Mac to generate it
+# ios/ is NOT committed — generated on Mac via: npx expo prebuild --platform ios
 ios/
+
+# android/ IS committed (generated on Windows via prebuild)
+# assets/movenet_lightning.tflite IS committed
 
 # Misc
 *.orig.*
@@ -17,4 +19,3 @@ ios/
 *.p12
 *.key
 *.mobileprovision
-*.orig.*

@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>InPosture — Webcam Spine Test</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #111; color: #fff; font-family: monospace; display: flex; flex-direction: column; align-items: center; padding: 20px; gap: 12px; }
+  h1 { font-size: 20px; color: #00C853; }
+  p  { font-size: 13px; color: #aaa; }
+  #container { position: relative; width: 640px; height: 480px; }
+  video, canvas { position: absolute; top: 0; left: 0; width: 640px; height: 480px; border-radius: 8px; }
+  video { transform: scaleX(-1); }
+  /* canvas is NOT mirrored — we flip keypoint x coords in JS instead */
+  #status { font-size: 15px; }
+  #debug  { background: rgba(0,0,0,0.7); padding: 10px 16px; border-radius: 8px; font-size: 13px; line-height: 1.8; min-width: 200px; }
+  #desk-panel { display: flex; align-items: center; gap: 12px; background: rgba(0,0,0,0.5); padding: 10px 20px; border-radius: 8px; }
+  #connect-btn { background: #00C853; color: #000; border: none; padding: 8px 18px; border-radius: 6px; font-size: 14px; font-weight: bold; cursor: pointer; }
+  #connect-btn.connected { background: #FF1744; }
+  #desk-status { font-size: 13px; color: #aaa; }
+  #desk-height { font-size: 15px; color: #fff; min-width: 80px; text-align: center; }
+  .key-hint { font-size: 12px; color: #555; }
+</style>
+</head>
+<body>
+<h1>InPosture — Webcam + Desk Test</h1>
+<p>Sit sideways to the camera. Arrow keys ↑↓ move the desk. Requires Chrome/Edge + Arduino connected via USB.</p>
+
+<div id="container">
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="canvas" width="640" height="480"></canvas>
+</div>
+
+<div id="status">Loading model...</div>
+
+<div id="desk-panel">
+  <button id="connect-btn" onclick="connectSerial()">Connect Desk (USB)</button>
+  <span id="desk-status">Not connected</span>
+  <span id="desk-height">Height: —</span>
+  <span class="key-hint">↑ = up &nbsp; ↓ = down &nbsp; S = stop</span>
+</div>
+
+<div id="debug">
+  trunk: —<br>neck: —<br>score: —<br>label: —
+</div>
+
+<!-- TensorFlow.js + MoveNet -->
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js"></script>
+
+<script>
+// ── Posture logic — same math as postureLogic.ts ──────────────────────────
+const KP = {
+  nose:0, left_eye:1, right_eye:2, left_ear:3, right_ear:4,
+  left_shoulder:5, right_shoulder:6, left_elbow:7, right_elbow:8,
+  left_wrist:9, right_wrist:10, left_hip:11, right_hip:12,
+  left_knee:13, right_knee:14, left_ankle:15, right_ankle:16
+};
+
+function norm(v) {
+  const n = Math.sqrt(v.x*v.x + v.y*v.y);
+  return n < 1e-6 ? {x:0,y:0} : {x:v.x/n, y:v.y/n};
+}
+function dot(a,b) { return a.x*b.x + a.y*b.y; }
+function cross(a,b) { return a.x*b.y - a.y*b.x; }
+function sub(a,b) { return {x:a.x-b.x, y:a.y-b.y}; }
+function mid(a,b) { return {x:(a.x+b.x)/2, y:(a.y+b.y)/2}; }
+
+function signedAngle(a, b) {
+  const na = norm(a), nb = norm(b);
+  const d = Math.max(-1, Math.min(1, dot(na,nb)));
+  const ang = Math.acos(d) * 180 / Math.PI;
+  return cross(na,nb) < 0 ? -ang : ang;
+}
+
+function computePosture(kps) {
+  const MIN_CONF = 0.25;
+  const need = [KP.left_shoulder, KP.right_shoulder, KP.left_hip, KP.right_hip,
+                KP.left_ear, KP.right_ear, KP.left_eye, KP.right_eye];
+  for (const i of need) {
+    if (!kps[i] || (kps[i].score ?? 1) < MIN_CONF) return null;
+  }
+
+  const shoulderMid = mid(kps[KP.left_shoulder], kps[KP.right_shoulder]);
+  const hipMid      = mid(kps[KP.left_hip],      kps[KP.right_hip]);
+  const earMid      = mid(kps[KP.left_ear],       kps[KP.right_ear]);
+  const eyeMid      = mid(kps[KP.left_eye],       kps[KP.right_eye]);
+
+  const verticalUp = {x:0, y:-1};
+  const trunkVec = norm(sub(shoulderMid, hipMid));
+  const trunk = -signedAngle(trunkVec, verticalUp);
+
+  const torsoFwd = {x:-trunkVec.y, y:trunkVec.x};
+  const neckVec = norm(sub(eyeMid, earMid));
+  const neck = -signedAngle(neckVec, torsoFwd);
+
+  let score = 100;
+  score -= Math.abs(trunk) * 0.8;
+  score -= Math.abs(neck) * 0.6;
+  score = Math.max(0, Math.min(100, score));
+
+  const trunkBad = Math.abs(trunk) >= 15;
+  const neckBad  = neck >= 15 || neck < -10;
+  let label, color;
+  if (!trunkBad && !neckBad)     { label = 'Good';              color = '#00C853'; }
+  else if (neckBad && !trunkBad) { label = 'Mild forward head'; color = '#FFD600'; }
+  else                           { label = 'Slouch detected';   color = '#FF1744'; }
+
+  return { trunk, neck, score, label, color };
+}
+
+// ── Skeleton drawing ──────────────────────────────────────────────────────
+const CONNECTIONS = [
+  [KP.left_ear, KP.left_shoulder],
+  [KP.right_ear, KP.right_shoulder],
+  [KP.left_shoulder, KP.right_shoulder],
+  [KP.left_shoulder, KP.left_hip],
+  [KP.right_shoulder, KP.right_hip],
+  [KP.left_hip, KP.right_hip],
+  [KP.left_hip, KP.left_knee],
+  [KP.right_hip, KP.right_knee],
+  [KP.left_knee, KP.left_ankle],
+  [KP.right_knee, KP.right_ankle],
+];
+const SPINE_CHAIN = [KP.left_ear, KP.left_shoulder, KP.left_hip];
+
+function drawOverlay(ctx, kps, posture) {
+  ctx.clearRect(0, 0, 640, 480);
+  const MIN_CONF = 0.25;
+  const ok = i => kps[i] && (kps[i].score ?? 1) >= MIN_CONF;
+
+  // Bones
+  ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+  ctx.lineWidth = 2;
+  for (const [a,b] of CONNECTIONS) {
+    if (!ok(a) || !ok(b)) continue;
+    ctx.beginPath();
+    ctx.moveTo(kps[a].x, kps[a].y);
+    ctx.lineTo(kps[b].x, kps[b].y);
+    ctx.stroke();
+  }
+
+  // Spine highlight
+  const spineColor = posture?.color ?? '#FFFFFF';
+  ctx.strokeStyle = spineColor;
+  ctx.lineWidth = 5;
+  for (let i = 0; i < SPINE_CHAIN.length - 1; i++) {
+    const a = SPINE_CHAIN[i], b = SPINE_CHAIN[i+1];
+    if (!ok(a) || !ok(b)) continue;
+    ctx.beginPath();
+    ctx.moveTo(kps[a].x, kps[a].y);
+    ctx.lineTo(kps[b].x, kps[b].y);
+    ctx.stroke();
+  }
+
+  // Dots
+  ctx.fillStyle = spineColor;
+  for (const i of [KP.nose, KP.left_ear, KP.right_ear,
+                   KP.left_shoulder, KP.right_shoulder,
+                   KP.left_hip, KP.right_hip,
+                   KP.left_knee, KP.right_knee]) {
+    if (!ok(i)) continue;
+    ctx.beginPath();
+    ctx.arc(kps[i].x, kps[i].y, 6, 0, 2*Math.PI);
+    ctx.fill();
+  }
+
+  // Label
+  if (posture) {
+    ctx.fillStyle = posture.color;
+    ctx.font = 'bold 28px monospace';
+    ctx.textAlign = 'center';
+    ctx.shadowColor = 'rgba(0,0,0,0.9)';
+    ctx.shadowBlur = 6;
+    ctx.fillText(posture.label, 320, 50);
+    ctx.shadowBlur = 0;
+  }
+}
+
+// ── Web Serial (Arduino desk control) ────────────────────────────────────
+// Arduino expects: '=' up, '-' down, 's' stop — 115200 baud
+// Same commands as shakyknees_manual.py
+
+let serialPort = null;
+let serialWriter = null;
+let deskSteps = 0; // track relative position in steps
+
+async function connectSerial() {
+  const btn = document.getElementById('connect-btn');
+  const deskStatus = document.getElementById('desk-status');
+
+  if (serialPort) {
+    // Disconnect
+    try {
+      await serialWriter?.close();
+      await serialPort.close();
+    } catch {}
+    serialPort = null;
+    serialWriter = null;
+    btn.textContent = 'Connect Desk (USB)';
+    btn.classList.remove('connected');
+    deskStatus.textContent = 'Disconnected';
+    deskStatus.style.color = '#aaa';
+    return;
+  }
+
+  try {
+    serialPort = await navigator.serial.requestPort();
+    await serialPort.open({ baudRate: 115200 });
+    const textEncoder = new TextEncoderStream();
+    textEncoder.readable.pipeTo(serialPort.writable);
+    serialWriter = textEncoder.writable.getWriter();
+
+    btn.textContent = 'Disconnect Desk';
+    btn.classList.add('connected');
+    deskStatus.textContent = 'Connected ✓';
+    deskStatus.style.color = '#00C853';
+  } catch (e) {
+    deskStatus.textContent = 'Failed: ' + e.message;
+    deskStatus.style.color = '#FF1744';
+    serialPort = null;
+  }
+}
+
+async function sendDesk(cmd) {
+  if (!serialWriter) return;
+  try {
+    await serialWriter.write(cmd);
+    if (cmd === '=') deskSteps++;
+    if (cmd === '-') deskSteps--;
+    document.getElementById('desk-height').textContent =
+      `Steps: ${deskSteps > 0 ? '+' : ''}${deskSteps}`;
+  } catch (e) {
+    console.error('Serial write failed:', e);
+  }
+}
+
+// Arrow key control
+let keyHeld = {};
+document.addEventListener('keydown', async (e) => {
+  if (keyHeld[e.key]) return; // prevent repeat
+  keyHeld[e.key] = true;
+  if (e.key === 'ArrowUp')   { e.preventDefault(); await sendDesk('='); }
+  if (e.key === 'ArrowDown') { e.preventDefault(); await sendDesk('-'); }
+  if (e.key === 's' || e.key === 'S') { await sendDesk('s'); }
+});
+document.addEventListener('keyup', (e) => { keyHeld[e.key] = false; });
+
+// ── Main ──────────────────────────────────────────────────────────────────
+async function main() {
+  const video  = document.getElementById('video');
+  const canvas = document.getElementById('canvas');
+  const ctx    = canvas.getContext('2d');
+  const status = document.getElementById('status');
+  const debug  = document.getElementById('debug');
+
+  // Webcam
+  const stream = await navigator.mediaDevices.getUserMedia({ video: { width:640, height:480 } });
+  video.srcObject = stream;
+  await new Promise(r => video.onloadeddata = r);
+
+  status.textContent = 'Loading MoveNet...';
+
+  // MoveNet
+  const detector = await poseDetection.createDetector(
+    poseDetection.SupportedModels.MoveNet,
+    { modelType: poseDetection.movenet.modelType.SINGLEPOSE_LIGHTNING, enableSmoothing: true }
+  );
+
+  status.textContent = '✓ Running — sit sideways to camera';
+
+  async function loop() {
+    const poses = await detector.estimatePoses(video);
+    if (poses.length > 0) {
+      // Mirror keypoint x coords to match the CSS-mirrored video
+      const kps = poses[0].keypoints.map(kp => ({ ...kp, x: 640 - kp.x }));
+      const posture = computePosture(kps);
+      drawOverlay(ctx, kps, posture);
+      if (posture) {
+        debug.innerHTML =
+          `trunk: ${posture.trunk.toFixed(1)}°<br>` +
+          `neck:  ${posture.neck.toFixed(1)}°<br>` +
+          `score: ${Math.round(posture.score)}/100<br>` +
+          `<span style="color:${posture.color};font-weight:bold">${posture.label}</span>`;
+      } else {
+        debug.innerHTML = 'Pose detected but confidence too low<br>Try turning sideways';
+      }
+    } else {
+      ctx.clearRect(0, 0, 640, 480);
+      debug.innerHTML = 'No person detected';
+    }
+    requestAnimationFrame(loop);
+  }
+  loop();
+}
+
+main().catch(e => {
+  document.getElementById('status').textContent = 'Error: ' + e.message;
+  console.error(e);
+});
+</script>
+</body>
+</html>

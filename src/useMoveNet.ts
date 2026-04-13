@@ -1,11 +1,13 @@
 /**
  * useMoveNet.ts
  *
- * Runs MoveNet Lightning TFLite model on camera frames via react-native-fast-tflite.
- * Returns a frame processor plugin + latest keypoints state.
+ * Runs MoveNet Lightning TFLite on every camera frame.
+ * Uses react-native-fast-tflite + react-native-vision-camera frame processor.
  *
- * MoveNet Lightning output shape: [1, 1, 17, 3]
- * Each keypoint: [y, x, score] — all normalized 0..1
+ * MoveNet Lightning output: [1, 1, 17, 3] → flat [y, x, score] * 17
+ * All values normalized 0..1.
+ *
+ * iOS + Android: identical code path, both supported by fast-tflite.
  */
 import { useState, useCallback } from 'react';
 import { useTensorflowModel } from 'react-native-fast-tflite';
@@ -13,21 +15,21 @@ import { useFrameProcessor } from 'react-native-vision-camera';
 import { runOnJS } from 'react-native-worklets-core';
 import { Keypoint } from './postureLogic';
 
-// Model is bundled in assets/movenet_lightning.tflite
-// Download instructions in README.md
-const MODEL_PATH = require('../assets/movenet_lightning.tflite');
-
 export function useMoveNet() {
-  const model = useTensorflowModel(MODEL_PATH);
+  // require() with a static path so Metro bundles the .tflite as an asset
+  const model = useTensorflowModel(
+    require('../assets/movenet_lightning.tflite')
+  );
+
   const [keypoints, setKeypoints] = useState<Keypoint[] | null>(null);
 
   const updateKeypoints = useCallback((raw: number[]) => {
-    // MoveNet output: flat array of 17 * 3 = 51 values [y, x, score, y, x, score, ...]
+    if (raw.length < 51) return; // 17 keypoints * 3 values
     const kps: Keypoint[] = [];
     for (let i = 0; i < 17; i++) {
       const base = i * 3;
       kps.push({
-        y: raw[base],
+        y: raw[base],       // MoveNet outputs y first
         x: raw[base + 1],
         score: raw[base + 2],
       });
@@ -39,13 +41,14 @@ export function useMoveNet() {
     'worklet';
     if (model.state !== 'loaded' || !model.model) return;
 
-    // Run inference — input is the raw camera frame
-    const outputs = model.model.runSync([frame]);
-    if (!outputs || !outputs[0]) return;
-
-    // Flatten output tensor to number array
-    const raw = Array.from(outputs[0] as Float32Array);
-    runOnJS(updateKeypoints)(raw);
+    try {
+      const outputs = model.model.runSync([frame]);
+      if (!outputs?.[0]) return;
+      const raw = Array.from(outputs[0] as Float32Array);
+      runOnJS(updateKeypoints)(raw);
+    } catch {
+      // skip bad frames silently
+    }
   }, [model, updateKeypoints]);
 
   return {
